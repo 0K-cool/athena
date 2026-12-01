@@ -20,11 +20,11 @@ athena:
   backends:
     kali_external:
       url: "${KALI_EXTERNAL_URL:http://localhost:5000}"
-      api_key: "${KALI_API_KEY:}"
+      api_key: "${KALI_EXTERNAL_API_KEY:}"
       enabled: true
     kali_internal:
       url: "${KALI_INTERNAL_URL:http://localhost:5001}"
-      api_key: "${KALI_API_KEY:}"
+      api_key: "${KALI_INTERNAL_API_KEY:}"
       enabled: true
 
   # RAG Knowledge Base (vex-rag via mcp-proxy sidecar)

@@ -1,0 +1,10 @@
+[Unit]
+Description=ATHENA Kali guard: check the firewall table every 30 seconds
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

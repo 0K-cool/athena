@@ -304,23 +304,50 @@ else:
 # ATHENA Config File Loader
 # ──────────────────────────────────────────────
 
-def _load_athena_config() -> dict:
+_ATHENA_CONFIG_PATH = Path(__file__).parent / "athena-config.yaml"
+
+_ENV_PLACEHOLDER = re.compile(r'\$\{([^}]+)\}')
+
+
+def _env_sub(m) -> str:
+    var = m.group(1)
+    if ':' in var:
+        name, default = var.split(':', 1)
+        return os.environ.get(name, default)
+    return os.environ.get(var, '')
+
+
+def _restore_placeholders(raw, live):
+    """Return `live` with each value that still equals its raw ${VAR} placeholder's
+    resolution put back as the placeholder, so env-resolved secrets never reach disk."""
+    if isinstance(raw, dict) and isinstance(live, dict):
+        return {k: _restore_placeholders(raw.get(k), v) for k, v in live.items()}
+    if isinstance(raw, list) and isinstance(live, list) and len(raw) == len(live):
+        return [_restore_placeholders(r, v) for r, v in zip(raw, live)]
+    if isinstance(raw, str) and _ENV_PLACEHOLDER.search(raw):
+        # The loader substitutes into raw text before parsing, so an unquoted
+        # placeholder may resolve to a non-string (e.g. a port int): compare both.
+        as_text = _ENV_PLACEHOLDER.sub(_env_sub, raw)
+        if as_text == live:
+            return raw
+        try:
+            if yaml.safe_load(as_text) == live:
+                return raw
+        except yaml.YAMLError:
+            pass
+    return live
+
+
+def _load_athena_config(config_path: Path | None = None) -> dict:
     """Load athena-config.yaml with ${ENV_VAR:default} substitution."""
-    config_path = Path(__file__).parent / "athena-config.yaml"
+    config_path = config_path or _ATHENA_CONFIG_PATH
     if not config_path.exists():
         return {}
     try:
         with open(config_path) as f:
             raw = f.read()
 
-        def _env_sub(m):
-            var = m.group(1)
-            if ':' in var:
-                name, default = var.split(':', 1)
-                return os.environ.get(name, default)
-            return os.environ.get(var, '')
-
-        resolved = re.sub(r'\$\{([^}]+)\}', _env_sub, raw)
+        resolved = _ENV_PLACEHOLDER.sub(_env_sub, raw)
         return yaml.safe_load(resolved) or {}
     except Exception as e:
         print(f"Warning: Failed to load athena-config.yaml: {e}")
@@ -337,7 +364,8 @@ _cfg = _ATHENA_CONFIG.get('athena', {})
 
 KALI_EXTERNAL_URL = os.environ.get("KALI_EXTERNAL_URL", "http://your-kali-host:5000")
 KALI_INTERNAL_URL = os.environ.get("KALI_INTERNAL_URL", "http://your-internal-kali:5000")
-KALI_INTERNAL_API_KEY = os.environ.get("KALI_API_KEY", "")
+# Backend API keys are read by kali_client.KaliClient.from_env (KALI_EXTERNAL_API_KEY,
+# KALI_INTERNAL_API_KEY, legacy KALI_API_KEY), supplied at launch by the secret manager.
 
 # BUG-040: Kali backend IPs — never register these as target hosts
 _KALI_BACKEND_IPS: set[str] = set()
@@ -2284,6 +2312,7 @@ async def _trigger_auto_screenshot(finding_id: str, target: str, engagement_id: 
                 resp = await client.post(
                     f"{backend.base_url}/api/tools/screenshot",
                     json={"url": url},
+                    headers=backend.headers(),
                     timeout=15,
                 )
                 if resp.status_code == 200:
@@ -3418,6 +3447,7 @@ async def submit_verification_result(verification_id: str, result: VerificationR
                             resp = await client.post(
                                 f"{backend.base_url}/api/tools/screenshot",
                                 json={"url": url},
+                                headers=backend.headers(),
                                 timeout=15,
                             )
                             if resp.status_code == 200:
@@ -11617,10 +11647,11 @@ def _mask_secret(value: str) -> str:
     return "••••••••"
 
 
-def _save_config():
+def _save_config(config_path: Path | None = None, cfg: dict | None = None):
     """Persist the current _cfg dict back to athena-config.yaml.
     Writes only the athena: top-level key. Preserves the file header comment."""
-    config_path = Path(__file__).parent / "athena-config.yaml"
+    config_path = config_path or _ATHENA_CONFIG_PATH
+    cfg = _cfg if cfg is None else cfg
     try:
         header = (
             "# ============================================================\n"
@@ -11629,16 +11660,25 @@ def _save_config():
             "# Managed by ATHENA Settings. Manual edits are preserved on next save.\n"
             "# ============================================================\n\n"
         )
+        # Fail closed: without the raw placeholders we cannot tell which values came
+        # from the environment, and writing them would put secrets in a tracked file.
+        try:
+            raw = (yaml.safe_load(config_path.read_text()) or {}).get('athena', {})
+        except (OSError, yaml.YAMLError, AttributeError) as e:
+            logger.error(f"Refusing to save athena-config.yaml: cannot read raw placeholders ({e})")
+            return False
         content = header + yaml.dump(
-            {"athena": _cfg},
+            {"athena": _restore_placeholders(raw, cfg)},
             default_flow_style=False,
             allow_unicode=True,
             sort_keys=False,
         )
         config_path.write_text(content)
         config_path.chmod(0o600)
+        return True
     except Exception as e:
         logger.error(f"Failed to write athena-config.yaml: {e}")
+        return False
 
 
 @app.get("/api/system/resources")
@@ -11776,7 +11816,9 @@ async def save_rag_config(request: Request):
                 "vex_rag_path", "vex_rag_module", "rag_config"):
         if key in payload and payload[key] != "":
             rag_cfg[key] = payload[key]
-    _save_config()
+    if not _save_config():
+        return JSONResponse(status_code=500, content={
+            "ok": False, "message": "Failed to save RAG configuration; see server log."})
     logger.info(f"RAG config saved: {list(payload.keys())}")
     return {
         "ok": True,

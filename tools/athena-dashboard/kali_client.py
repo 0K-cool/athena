@@ -31,6 +31,12 @@ logger = logging.getLogger(__name__)
 
 REGISTRY_PATH = Path(__file__).parent / "tool-registry.json"
 
+# Environment variable that supplies each backend's X-API-Key (named in errors).
+_KEY_ENV = {
+    "external": "KALI_EXTERNAL_API_KEY",
+    "internal": "KALI_INTERNAL_API_KEY (or KALI_API_KEY)",
+}
+
 
 @dataclass
 class ToolResult:
@@ -91,6 +97,7 @@ class KaliClient:
                     "KALI_EXTERNAL_URL",
                     "http://your-kali-host:5000",
                 ),
+                api_key=os.environ.get("KALI_EXTERNAL_API_KEY", ""),
             ),
             "internal": KaliBackend(
                 name="internal",
@@ -98,7 +105,9 @@ class KaliClient:
                     "KALI_INTERNAL_URL",
                     "http://your-internal-kali:5000",
                 ),
-                api_key=os.environ.get("KALI_API_KEY", ""),
+                # KALI_API_KEY is the original name, kept so existing setups keep working.
+                api_key=(os.environ.get("KALI_INTERNAL_API_KEY")
+                         or os.environ.get("KALI_API_KEY", "")),
             ),
         }
 
@@ -167,6 +176,25 @@ class KaliClient:
                 headers=backend.headers(),
                 timeout=10.0,
             )
+            if resp.status_code in (401, 403):
+                # The guard answers every path, /health included, so a reachable
+                # backend with a wrong or missing key must not count as available.
+                backend.available = False
+                return {
+                    "available": False,
+                    "backend": backend_name,
+                    "url": backend.base_url,
+                    "error": (f"unauthorized (HTTP {resp.status_code}): check "
+                              f"{_KEY_ENV.get(backend_name, 'KALI_*_API_KEY')}"),
+                }
+            if resp.status_code != 200:
+                backend.available = False
+                return {
+                    "available": False,
+                    "backend": backend_name,
+                    "url": backend.base_url,
+                    "error": f"health check returned HTTP {resp.status_code}",
+                }
             data = resp.json()
             backend.available = True
             # Map Kali health tool names to registry tool names
