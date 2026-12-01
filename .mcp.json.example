@@ -12,13 +12,16 @@
     "kali_external": {
       "command": "python3",
       "args": ["path/to/mcp-kali-linux/mcp_server.py", "--server", "http://your-kali-host:5000/"],
+      "env": {
+        "KALI_API_KEY": "${KALI_EXTERNAL_API_KEY}"
+      },
       "description": "Kali Linux — External pentesting"
     },
     "kali_internal": {
       "command": "python3",
       "args": ["path/to/mcp-kali-linux/mcp_server.py", "--server", "http://your-internal-kali:5000/"],
       "env": {
-        "KALI_API_KEY": ""
+        "KALI_API_KEY": "${KALI_INTERNAL_API_KEY}"
       },
       "description": "Kali Linux — Internal pentesting"
     },
