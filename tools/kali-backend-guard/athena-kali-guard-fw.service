@@ -1,0 +1,21 @@
+[Unit]
+Description=ATHENA Kali guard: host firewall for the tool API, Neo4j and RDP
+Documentation=file:///opt/athena-kali-guard/README.md
+# Load before anything that listens on a guarded port, including at boot.
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target kali_server.service neo4j.service xrdp.service shutdown.target
+# After anything whose start runs `flush ruleset`, so a boot-time flush cannot erase
+# the table. A later flush is caught by athena-kali-guard-check.timer.
+After=nftables.service ufw.service firewalld.service
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/athena-kali/guard.nft
+ExecReload=/usr/sbin/nft -f /etc/athena-kali/guard.nft
+ExecStop=/usr/sbin/nft delete table inet athena_kali_guard
+
+[Install]
+WantedBy=multi-user.target
