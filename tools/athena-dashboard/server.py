@@ -11804,7 +11804,7 @@ async def get_athena_config():
 
 
 @app.post("/api/config/update")
-async def update_config(body: dict):
+async def update_config(body: dict, _role: str = Depends(require_operator)):
     """Update .env configuration. Requires server restart for changes to take effect.
     Accepts a dict of key-value pairs. Only whitelisted keys are accepted.
     Values starting with '••••' are treated as unchanged (masked secrets)."""
@@ -11836,7 +11836,7 @@ async def update_config(body: dict):
 
 
 @app.post("/api/config/rag")
-async def save_rag_config(request: Request):
+async def save_rag_config(request: Request, _role: str = Depends(require_operator)):
     """Save RAG configuration fields to athena-config.yaml in memory and on disk."""
     payload = await request.json()
     rag_cfg = _cfg.setdefault("rag", {})
@@ -11856,7 +11856,7 @@ async def save_rag_config(request: Request):
 
 
 @app.post("/api/config/toggle")
-async def toggle_integration(body: dict):
+async def toggle_integration(body: dict, _role: str = Depends(require_operator)):
     """Enable or disable an integration at runtime (no restart required).
 
     Body: {"integration": "graphiti"|"langfuse", "enabled": true|false}
