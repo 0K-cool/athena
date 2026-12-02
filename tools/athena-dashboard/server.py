@@ -53,8 +53,11 @@ from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
-from fastapi import Body, Depends, FastAPI, File, Form, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
-from auth import require_authenticated, require_operator, ws_authenticate
+from fastapi import Body, Depends, FastAPI, File, Form, Header, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from auth import (
+    require_authenticated, require_operator, ws_authenticate,
+    ws_token_from_subprotocols, WS_PROTOCOL, whoami,
+)
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
@@ -852,14 +855,24 @@ app = FastAPI(
 # WebSocket Endpoint
 # ──────────────────────────────────────────────
 
+@app.get("/api/auth/whoami")
+async def auth_whoami(authorization: str | None = Header(default=None)):
+    """Unauthenticated probe: auth mode + the caller's resolved role (or null).
+    Lets the browser UI decide whether to ask for the operator token."""
+    return whoami(authorization)
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     """Bidirectional WebSocket for real-time dashboard communication."""
-    token = ws.query_params.get("token")
-    if not ws_authenticate(token):
+    # Token comes from Sec-WebSocket-Protocol, never the query string (access-log leak).
+    offered = ws.scope.get("subprotocols") or []
+    if not ws_authenticate(ws_token_from_subprotocols(offered)):
         await ws.close(code=1008)  # policy violation — operator token required
         return
-    await ws.accept()
+    # Select the non-secret protocol when offered; browsers fail the handshake if
+    # they offered protocols and the server selected none.
+    await ws.accept(subprotocol=WS_PROTOCOL if WS_PROTOCOL in offered else None)
     ws_is_operator = True  # only operator-authenticated connections reach here
     state.connected_clients.add(ws)
 

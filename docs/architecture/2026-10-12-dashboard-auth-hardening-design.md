@@ -97,8 +97,13 @@ honest-agent gate + detection and document the limit rather than pretend tokens 
   (ST → `/api/agents/force-spawn`, `/api/agents/request`) carry the agent token only.
 - **Operator — UI.** No token is embedded in the served HTML. The operator pastes the
   token once; the frontend stores it in `sessionStorage` and sends it as
-  `Authorization: Bearer`. The WebSocket connects with `?token=<operator_token>`,
-  validated on accept.
+  `Authorization: Bearer` (a `window.fetch` shim, same-origin `/api/` only). The
+  frontend calls the unauthenticated `GET /api/auth/whoami` (`{mode, role}`) at load to
+  decide whether to prompt, and re-prompts on any 401. The WebSocket offers the
+  subprotocols `["athena.v1", "bearer.<operator_token>"]`; the server validates the
+  bearer entry and selects `athena.v1`, never echoing the token. *(Revised 2026-12-02:
+  the original `?token=` query form was dropped because uvicorn's access log records
+  the full request path, which would write the operator token to the log.)*
 - **Operator — headless.** Same Bearer token via `-H "Authorization: Bearer ..."` or an
   `ATHENA_OPERATOR_TOKEN` env read by a thin CLI helper. No browser/WS needed.
 - **Hardening (honest).** After reading the operator token at startup, the server

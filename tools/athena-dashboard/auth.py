@@ -112,6 +112,30 @@ async def require_operator(request: Request, authorization: str | None = Header(
     return role
 
 
+WS_PROTOCOL = "athena.v1"
+_WS_BEARER_PREFIX = "bearer."
+
+
+def ws_token_from_subprotocols(offered: list[str]) -> str:
+    """Extract the operator token from Sec-WebSocket-Protocol entries.
+
+    Browsers cannot set Authorization on a WebSocket, and a ?token= query
+    lands in the access log, so the client offers ["athena.v1", "bearer.<token>"].
+    The server must accept with WS_PROTOCOL only, never echo the bearer entry.
+    """
+    for p in offered:
+        if p.startswith(_WS_BEARER_PREFIX):
+            return p[len(_WS_BEARER_PREFIX):]
+    return ""
+
+
+def whoami(authorization: str | None) -> dict:
+    """Non-raising role probe for the browser UI. Returns mode + resolved role only."""
+    if _config.mode == "off":
+        return {"mode": "off", "role": "operator"}
+    return {"mode": _config.mode, "role": _resolve_role(_extract_bearer(authorization))}
+
+
 def ws_authenticate(token: str | None) -> bool:
     if _config.mode == "off":
         return True

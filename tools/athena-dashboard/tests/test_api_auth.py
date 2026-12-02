@@ -56,3 +56,32 @@ async def test_add_credential_allows_agent(auth_client):
     assert agent.status_code not in (401, 403)   # agent token accepted (not operator-only)
     unauth = await auth_client.post("/api/engagements/eng-x/credentials", json=body)
     assert unauth.status_code == 401             # but a token is still required
+
+
+# ── /api/auth/whoami: lets the browser UI learn whether it needs a token ──
+
+async def test_whoami_without_token_reports_mode_and_no_role(auth_client):
+    r = await auth_client.get("/api/auth/whoami")
+    assert r.status_code == 200
+    assert r.json() == {"mode": "phase1", "role": None}
+
+
+async def test_whoami_operator(auth_client):
+    r = await auth_client.get("/api/auth/whoami", headers=OP)
+    assert r.json() == {"mode": "phase1", "role": "operator"}
+
+
+async def test_whoami_agent(auth_client):
+    r = await auth_client.get("/api/auth/whoami", headers=AG)
+    assert r.json() == {"mode": "phase1", "role": "agent"}
+
+
+async def test_whoami_wrong_token_is_not_an_error(auth_client):
+    r = await auth_client.get("/api/auth/whoami", headers={"Authorization": "Bearer nope"})
+    assert r.status_code == 200
+    assert r.json()["role"] is None
+
+
+async def test_whoami_never_returns_token_material(auth_client):
+    r = await auth_client.get("/api/auth/whoami", headers=OP)
+    assert "op-test" not in r.text and "ag-test" not in r.text
