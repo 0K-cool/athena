@@ -1,7 +1,22 @@
 #!/usr/bin/env bash
 # Prove the screenshot isolation works by its effect, not its config. Run as root on the Kali box.
-# Exit status is the number of failed checks.
+# Exit status is the number of failed checks (2 if the API key cannot be read).
+#
+# kali_server :5000 requires X-API-Key (tools/kali-backend-guard, #108). The key is read
+# from a root-only file and leaves it only via the printf builtin (never argv, so never
+# visible in ps) into curl's stdin (-H @-).
+#   usage: verify.sh [--key-file PATH]   (default /etc/athena-kali/api-key)
 set -uo pipefail
+
+KEY_FILE=/etc/athena-kali/api-key
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --key-file) KEY_FILE="${2:-}"; shift 2 ;;
+    *) echo "verify.sh: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+[ -r "$KEY_FILE" ] || { echo "verify.sh: cannot read $KEY_FILE (run as root, or pass --key-file)" >&2; exit 2; }
+good_header() { printf 'X-API-Key: %s' "$(tr -d '\n' < "$KEY_FILE")"; }
 
 SOCK=/run/athena-shot/shot.sock
 FAIL=0
@@ -74,9 +89,10 @@ if [ -n "$pid" ] && [ "$pid" != 0 ]; then
 fi
 check "system paths read-only inside worker" [ "$ro" -eq 1 ]
 
-code="$(curl -s -o /tmp/.shote -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+code="$(good_header | curl -s -o /tmp/.shote -w '%{http_code}' -X POST -H @- -H 'Content-Type: application/json' \
   -d '{"command":"id","output":"uid=0(root)"}' http://127.0.0.1:5000/api/tools/screenshot_terminal)"
-if [ "$code" = 200 ] && grep -q '"success": *true' /tmp/.shote; then pass "end-to-end through kali_server :5000"; else fail "end-to-end through kali_server :5000 (HTTP $code)"; fi
+if [ "$code" = 200 ] && grep -q '"success": *true' /tmp/.shote; then pass "end-to-end through kali_server :5000"; elif [ "$code" = 401 ]; then fail "end-to-end through kali_server :5000 (HTTP 401: key in $KEY_FILE rejected)"
+else fail "end-to-end through kali_server :5000 (HTTP $code)"; fi
 rm -f /tmp/.shote
 
 echo "$FAIL check(s) failed"

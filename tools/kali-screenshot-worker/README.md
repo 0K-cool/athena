@@ -67,6 +67,9 @@ sudo ./install.sh                      # resolver from /etc/resolv.conf
 sudo ./install.sh --resolver <IPv4>    # explicit; loopback resolvers are refused
 sudo ./install.sh --allow-cidr <CIDR>  # internal backend: repeat per in-scope range
 sudo ./verify.sh                       # exit status = number of failed checks
+# The end-to-end check calls kali_server :5000, which requires X-API-Key (kali-backend-guard).
+# The key is read from /etc/athena-kali/api-key (override: --key-file PATH) and passed
+# to curl on stdin, never argv. Exit 2 = key file unreadable.
 ```
 
 The installer runs every check first, including importing `kali_server` under the venv

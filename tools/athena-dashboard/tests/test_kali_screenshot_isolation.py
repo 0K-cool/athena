@@ -304,3 +304,81 @@ def test_no_site_specific_addresses_committed():
     nft = (WORKER_DIR / "egress.nft.in").read_text()
     assert "@RESOLVER@" in nft
     assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", nft)
+
+
+# ------------------------------------------------- verify.sh authenticates to :5000 (#108 guard)
+#
+# After #108, kali_server :5000 rejects requests without X-API-Key, so the end-to-end
+# check must send it. The key must never appear in any process's argv (visible in ps
+# to every user on the box): it travels only via the printf builtin into curl's stdin.
+
+import shutil
+import subprocess
+
+VERIFY_SH = WORKER_DIR / "verify.sh"
+_TEST_KEY = "k3y-" + "f" * 60   # fake; long enough to be unmistakable in argv
+
+
+def _run_verify_with_stubs(tmp_path, key_file):
+    """Run the real verify.sh with every system tool stubbed. Stubs fail fast so the
+    script's checks fail (we only care about how curl was called); curl records its
+    argv and stdin."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log = tmp_path / "curl.log"
+    stubs = {
+        # everything the script touches on a real Kali box: fail quietly
+        n: "#!/bin/sh\nexit 1\n"
+        for n in ("systemctl", "stat", "ps", "nft", "python3", "nsenter", "hostname")
+    }
+    stubs["sleep"] = "#!/bin/sh\nexit 0\n"
+    stubs["curl"] = (
+        "#!/bin/sh\n"
+        f'{{ echo "ARGV: $*"; echo "STDIN-BEGIN"; cat; echo; echo "STDIN-END"; }} >> "{log}"\n'
+        "printf 200\n"
+    )
+    for name, body in stubs.items():
+        p = bindir / name
+        p.write_text(body)
+        p.chmod(0o755)
+    env = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(tmp_path), "TMPDIR": str(tmp_path)}
+    args = ["bash", str(VERIFY_SH)] + (["--key-file", str(key_file)] if key_file else [])
+    r = subprocess.run(args, env=env, capture_output=True, text=True, timeout=60)
+    return r, (log.read_text() if log.exists() else "")
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_verify_sends_api_key_on_stdin_never_argv(tmp_path):
+    key_file = tmp_path / "api-key"
+    key_file.write_text(_TEST_KEY + "\n")
+    key_file.chmod(0o600)
+    r, log = _run_verify_with_stubs(tmp_path, key_file)
+    calls = [c for c in log.split("ARGV: ")[1:] if ":5000/api/" in c]
+    assert calls, f"no curl call to :5000/api/ recorded\nstdout:{r.stdout}\nstderr:{r.stderr}"
+    for c in calls:
+        argv, _, rest = c.partition("\n")
+        assert _TEST_KEY not in argv, "API key leaked into curl argv"
+        assert "-H @-" in argv, "header must be read from stdin"
+        stdin = rest.split("STDIN-BEGIN\n", 1)[1].split("STDIN-END", 1)[0]
+        assert f"X-API-Key: {_TEST_KEY}" in stdin, "curl did not receive the key header on stdin"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_verify_refuses_to_run_without_a_readable_key(tmp_path):
+    r, log = _run_verify_with_stubs(tmp_path, tmp_path / "missing-key")
+    assert r.returncode == 2
+    assert "cannot read" in r.stderr
+    assert log == "", "must not probe anything without a key"
+
+
+def test_verify_reads_key_contents_only_inside_the_printf_builtin():
+    text = VERIFY_SH.read_text()
+    uses = [l.strip() for l in text.splitlines() if re.search(r'<\s*"\$KEY_FILE"', l)]
+    assert uses, "expected the key to be read somewhere"
+    for line in uses:
+        assert line.startswith("good_header()") and "printf" in line, line
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_verify_parses_cleanly():
+    assert subprocess.run(["bash", "-n", str(VERIFY_SH)]).returncode == 0
