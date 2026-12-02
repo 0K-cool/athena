@@ -20,6 +20,9 @@ good_header() { printf 'X-API-Key: %s' "$(tr -d '\n' < "$KEY_FILE")"; }
 
 SOCK=/run/athena-shot/shot.sock
 FAIL=0
+# Private scratch dir (runs as root: fixed /tmp names would be symlink-attackable).
+TMPD="$(mktemp -d)" || { echo "verify.sh: mktemp failed" >&2; exit 2; }
+trap 'rm -rf "$TMPD"' EXIT
 pass() { echo "PASS  $1"; }
 fail() { echo "FAIL  $1"; FAIL=$((FAIL + 1)); }
 # check NAME CMD...: PASS when CMD succeeds.
@@ -43,7 +46,7 @@ check "worker service active" systemctl is-active --quiet kali-screenshot
 check "socket owned by athena-shot, mode 600" [ "$(stat -c '%U %a' "$SOCK" 2>/dev/null)" = "athena-shot 600" ]
 
 # Browser identity and sandbox, sampled during a capture.
-shot web '{"url":"https://example.com","wait_ms":6000}' >/tmp/.shotv 2>&1 &
+shot web '{"url":"https://example.com","wait_ms":6000}' >"$TMPD/shotv" 2>&1 &
 sleep 4
 # shellcheck disable=SC2009  # need full args (sandbox flags), which pgrep -a truncates per process
 procs="$(ps -eo user:20,args | grep -E '[c]hrom')"
@@ -51,8 +54,7 @@ if [ -n "$procs" ] && ! grep -qv '^athena-shot ' <<<"$procs"; then pass "all Chr
 # No processes observed proves nothing about the sandbox: that must fail, not pass.
 if [ -n "$procs" ] && ! grep -q -- '--no-sandbox' <<<"$procs"; then pass "Chromium sandbox on"; else fail "Chromium sandbox on"; fi
 wait
-check "internet screenshot works" grep -q '^True' /tmp/.shotv
-rm -f /tmp/.shotv
+check "internet screenshot works" grep -q '^True' "$TMPD/shotv"
 
 # Blocks are proven by the nft rule that made them: the probe must fail AND that rule's
 # packet counter must rise. A closed port, a crash or a typo fails the probe without
@@ -89,11 +91,10 @@ if [ -n "$pid" ] && [ "$pid" != 0 ]; then
 fi
 check "system paths read-only inside worker" [ "$ro" -eq 1 ]
 
-code="$(good_header | curl -s -o /tmp/.shote -w '%{http_code}' -X POST -H @- -H 'Content-Type: application/json' \
+code="$(good_header | curl -s -o "$TMPD/shote" -w '%{http_code}' -X POST -H @- -H 'Content-Type: application/json' \
   -d '{"command":"id","output":"uid=0(root)"}' http://127.0.0.1:5000/api/tools/screenshot_terminal)"
-if [ "$code" = 200 ] && grep -q '"success": *true' /tmp/.shote; then pass "end-to-end through kali_server :5000"; elif [ "$code" = 401 ]; then fail "end-to-end through kali_server :5000 (HTTP 401: key in $KEY_FILE rejected)"
+if [ "$code" = 200 ] && grep -q '"success": *true' "$TMPD/shote"; then pass "end-to-end through kali_server :5000"; elif [ "$code" = 401 ]; then fail "end-to-end through kali_server :5000 (HTTP 401: key in $KEY_FILE rejected)"
 else fail "end-to-end through kali_server :5000 (HTTP $code)"; fi
-rm -f /tmp/.shote
 
 echo "$FAIL check(s) failed"
 exit "$FAIL"
