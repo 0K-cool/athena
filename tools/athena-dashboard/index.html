@@ -11614,6 +11614,18 @@
       return d.innerHTML;
     }
 
+    // escHtml leaves quotes intact (innerHTML serializes text nodes escaping only & < >),
+    // so it is NOT safe inside attribute values. Use escAttr there.
+    function escAttr(s) {
+      return escHtml(String(s == null ? '' : s)).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    const FINDING_SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
+    function severityClass(sev) {
+      const v = String(sev || 'info').toLowerCase();
+      return FINDING_SEVERITIES.includes(v) ? v : 'info';
+    }
+
     function formatToolData(raw) {
       if (!raw || typeof raw !== 'string') return escHtml(String(raw || ''));
       var parsed;
@@ -15182,17 +15194,17 @@
       }
 
       tbody.innerHTML = findings.map(f => `
-        <tr onclick="toggleFindingDetails('${f.id}')" data-finding-id="${f.id}">
-          <td><span class="finding-severity-badge ${(f.severity || 'info').toLowerCase()}">${(f.severity || 'INFO').toUpperCase()}</span></td>
+        <tr onclick="toggleFindingDetails(this.dataset.findingId)" data-finding-id="${escAttr(f.id)}">
+          <td><span class="finding-severity-badge ${severityClass(f.severity)}">${escHtml(String(f.severity || 'INFO').toUpperCase())}</span></td>
           <td style="font-weight: 500;">${escHtml(f.title)}</td>
           <td>${f.cvss !== null && f.cvss !== undefined ? f.cvss.toFixed(1) : '—'}</td>
-          <td><span class="finding-status-badge">${f.status || 'open'}</span></td>
+          <td><span class="finding-status-badge">${escHtml(f.status || 'open')}</span></td>
           <td>${f.affected_hosts ? f.affected_hosts.length : 0}</td>
           <td><span class="finding-evidence-count">${f.evidence_count || 0}</span></td>
         </tr>
-        <tr class="finding-details-row" data-finding-id="${f.id}" style="display: none;">
+        <tr class="finding-details-row" data-finding-id="${escAttr(f.id)}" style="display: none;">
           <td colspan="6" style="padding: 0;">
-            <div class="finding-details" id="details-${f.id}">
+            <div class="finding-details" id="details-${escAttr(f.id)}">
               <div class="finding-details-grid">
                 <div class="finding-detail-section">
                   <div class="finding-detail-label">Description</div>
@@ -15207,7 +15219,7 @@
                   <div class="finding-detail-value">${escHtml((f.affected_hosts || []).join(', ')) || 'N/A'}</div>
                 </div>
               </div>
-              <div class="evidence-gallery" id="evidence-${f.id}">
+              <div class="evidence-gallery" id="evidence-${escAttr(f.id)}">
                 <div style="text-align: center; padding: 20px; color: var(--zerok-text-dim);">Loading evidence...</div>
               </div>
             </div>
