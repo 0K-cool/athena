@@ -957,6 +957,10 @@ WORKFLOW:
       Body: {{"agent":"EX","method":"<exploit used>","target":"<target_ip:port>"}}
    f. Update the finding:
       POST {dashboard_url}/api/findings with full details (title, severity, target, evidence)
+      When you submit a finding, include "evidence_seqs": [<seq>, ...] citing the
+      command-log seq numbers (returned by each tool call's evidence logging) that
+      prove it. For HIGH/CRITICAL findings this is required; if omitted, the server
+      auto-links your recent commands and marks them "auto" (weaker evidence).
    g. NOTIFY agents after each successful exploit:
       POST {dashboard_url}/api/messages — to VF (exploit_confirmed), PE (shell_obtained), ST (exploit_confirmed)
    h. **Return to step 5a with the NEXT finding. Do NOT stop after one exploit.**
@@ -1200,6 +1204,11 @@ WORKFLOW:
       b. At least one finding has agent="PE" with confirmed status
     - DA/ST findings describing lateral movement OPPORTUNITIES are NOT evidence.
       Write: "Lateral movement was not performed in this engagement."
+    - AUTO CROSS-HOST PIVOT (B78b): GET {dashboard_url}/api/engagements/{eid}/report-data
+      and read cross_host_pivot.status. If it is "unavailable", write:
+      "Automated cross-host pivot analysis was not computed this engagement."
+      NEVER present the absence of auto-derived pivot links as "no lateral
+      movement possible" — that is a false negative.
 2. Query Neo4j for ALL findings, hosts, services, credentials, attack chains
 2b. EVIDENCE EMBEDDING (MANDATORY for technical report):
     For each CRITICAL and HIGH finding, fetch evidence:

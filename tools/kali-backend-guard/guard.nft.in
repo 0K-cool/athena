@@ -1,0 +1,33 @@
+# Rendered by install.sh into /etc/athena-kali/guard.nft. Loaded and removed by
+# athena-kali-guard-fw.service, never by nftables.service (whose `flush ruleset`
+# would also drop the screenshot worker's athena_shot table). If something else
+# flushes the ruleset, athena-kali-guard-check.timer reloads this table.
+#
+# Scope: only the guarded ports are filtered, TCP only (none of these services
+# listen on UDP). Everything else, port 22 included, keeps the default accept, so
+# a wrong allow list can never lock out ssh.
+define GUARDED_PORTS = { 5000, 7474, 7687, 3389 }
+
+# Declare-then-delete makes a reload replace the table instead of appending rules.
+table inet athena_kali_guard
+delete table inet athena_kali_guard
+
+table inet athena_kali_guard {
+	set allowed_src {
+		type ipv4_addr
+		flags interval
+		elements = { @ALLOW_SRC@ }
+	}
+
+	chain input {
+		type filter hook input priority filter - 10; policy accept;
+		iif "lo" accept
+		tcp dport $GUARDED_PORTS ip saddr @allowed_src accept
+		# Any other source, IPv4 or IPv6. One counter per port, so verify.sh can
+		# prove each port drops on its own.
+		tcp dport 5000 counter drop
+		tcp dport 7474 counter drop
+		tcp dport 7687 counter drop
+		tcp dport 3389 counter drop
+	}
+}

@@ -45,7 +45,10 @@ if [ ! -f "$ENV_FILE" ]; then
 
     read -p "  Kali Internal URL (optional, press Enter to skip): " kali_int
 
-    read -p "  Kali API Key (optional, press Enter to skip): " kali_key
+    echo "  Kali API keys: supply KALI_EXTERNAL_API_KEY / KALI_INTERNAL_API_KEY at launch"
+    echo "  from your secret manager (e.g. op run). The prompt below writes the legacy"
+    echo "  KALI_API_KEY (internal backend only) to the local config in plaintext."
+    read -p "  Legacy Kali API Key (optional, press Enter to skip): " kali_key
 
     cat > "$ENV_FILE" << EOF
 # 0K ATHENA Dashboard — Local Configuration (DO NOT COMMIT)

@@ -1,0 +1,14 @@
+[Unit]
+Description=ATHENA Kali guard: reload the firewall table if something flushed it
+Documentation=file:///opt/athena-kali-guard/README.md
+
+[Service]
+Type=oneshot
+# Only while the firewall unit is meant to be up (a deliberate stop deletes the
+# table, and must stay stopped). If the reload fails, stop the tool API: fail closed.
+ExecStart=/bin/sh -c '\
+  systemctl is-active --quiet athena-kali-guard-fw || exit 0; \
+  /usr/sbin/nft list table inet athena_kali_guard >/dev/null 2>&1 && exit 0; \
+  echo "athena_kali_guard table missing (ruleset flushed?); reloading" >&2; \
+  /usr/sbin/nft -f /etc/athena-kali/guard.nft && exit 0; \
+  echo "reload failed; stopping kali_server" >&2; systemctl stop kali_server; exit 1'
