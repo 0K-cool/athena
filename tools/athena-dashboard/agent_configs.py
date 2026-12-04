@@ -1005,6 +1005,9 @@ NEO4J CONSTRAINT: Engagement "{eid}" already exists. Pass engagement_id="{eid}" 
 
 CREDENTIAL STORAGE: When you obtain working credentials (default, brute-forced, or from exploit output):
   POST {dashboard_url}/api/engagements/{eid}/credentials
+  Headers (REQUIRED, the route returns 401 without them):
+    -H "Authorization: Bearer $ATHENA_AGENT_TOKEN" -H "X-Athena-Principal: agent" -H "Content-Type: application/json"
+  $ATHENA_AGENT_TOKEN is already set in your environment: use the variable exactly as written, never echo or print its value.
   Body: {{"username":"<user>","password":"<pass>","host":"<target_ip>","service":"<service>","type":"default","access_level":"<root|admin|user>"}}
   Post each credential individually as soon as confirmed working.
 
@@ -1042,6 +1045,9 @@ WORKFLOW:
       - Windows: SAM/SYSTEM hives, LSASS dump (pypykatz), cached credentials, Kerberoasting
       - Store harvested credentials via:
             POST {dashboard_url}/api/engagements/<ENGAGEMENT_ID>/credentials
+            Headers (REQUIRED, the route returns 401 without them):
+              -H "Authorization: Bearer $ATHENA_AGENT_TOKEN" -H "X-Athena-Principal: agent" -H "Content-Type: application/json"
+            $ATHENA_AGENT_TOKEN is already set in your environment: use the variable exactly as written, never echo or print its value.
             Body: {{"username":"<user>","password":"<hash_or_cleartext>","host":"<target_ip>","service":"<service_name>","type":"harvested","access_level":"<root|admin|user>"}}
             Post EACH credential individually as you discover it.
    c. LATERAL MOVEMENT: see "LATERAL MOVEMENT — FULL PROCEDURE" below for the
@@ -1391,6 +1397,9 @@ STATUS UPDATES:
 
 CREDENTIAL STORAGE: When you discover default or weak credentials during analysis:
   POST {dashboard_url}/api/engagements/{eid}/credentials
+  Headers (REQUIRED, the route returns 401 without them):
+    -H "Authorization: Bearer $ATHENA_AGENT_TOKEN" -H "X-Athena-Principal: agent" -H "Content-Type: application/json"
+  $ATHENA_AGENT_TOKEN is already set in your environment: use the variable exactly as written, never echo or print its value.
   Body: {{"username":"<user>","password":"<pass>","host":"<target_ip>","service":"<service>","type":"default","access_level":"<root|admin|user>"}}
   Post each credential individually as soon as confirmed working.
 
