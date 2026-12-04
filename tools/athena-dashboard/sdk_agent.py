@@ -24,6 +24,7 @@ import asyncio
 import io
 import json
 import logging
+import os
 import re
 import time
 from pathlib import Path
@@ -417,7 +418,8 @@ class AthenaAgentSession:
     async def _get_http_client(self) -> httpx.AsyncClient:
         """Return the shared httpx client, creating it if needed."""
         if self._http_client is None or self._http_client.is_closed:
-            self._http_client = httpx.AsyncClient(timeout=5.0)
+            from auth import agent_request_headers
+            self._http_client = httpx.AsyncClient(timeout=5.0, headers=agent_request_headers())
         return self._http_client
 
     # ── Phase F1a: Multi-Agent Factory ─────────
@@ -1295,6 +1297,9 @@ class AthenaAgentSession:
                 # use Max subscription auth instead of the Graphiti API key
                 # (which start.sh exports for Graphiti's Haiku calls).
                 "ANTHROPIC_API_KEY": "",
+                # Agents call auth-required dashboard routes (e.g. /credentials) with
+                # curl from Bash; prompts reference this by NAME only, never value.
+                "ATHENA_AGENT_TOKEN": os.environ.get("ATHENA_AGENT_TOKEN", ""),
             },
             stderr=_sdk_stderr,
             extra_args={"strict-mcp-config": None},

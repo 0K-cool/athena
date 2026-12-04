@@ -8221,6 +8221,148 @@
   <!-- Toast Notifications -->
   <div class="toast-container" id="toastContainer"></div>
 
+  <!-- Operator auth shim: must load before app code. Attaches the operator token to
+       same-origin /api/ calls and the /ws handshake; prompts for it when needed. -->
+  <script>
+  (function () {
+    var KEY = 'athena.operatorToken';
+    var WS_PROTOCOL = 'athena.v1';
+    // RFC 7230 tchar: required for the token to travel as a WebSocket subprotocol.
+    var TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+    var nativeFetch = window.fetch.bind(window);
+    var pending = null;   // shared promise so concurrent 401s open one prompt
+
+    function getToken() { try { return sessionStorage.getItem(KEY) || ''; } catch (e) { return ''; } }
+    function setToken(t) { try { sessionStorage.setItem(KEY, t); } catch (e) {} }
+    function clearToken() { try { sessionStorage.removeItem(KEY); } catch (e) {} }
+
+    function isOwnApi(url) {
+      try {
+        var u = new URL(url, location.href);
+        return u.origin === location.origin && u.pathname.indexOf('/api/') === 0;
+      } catch (e) { return false; }
+    }
+
+    function withAuth(input, init, token) {
+      var url = (input instanceof Request) ? input.url : String(input);
+      if (!token || !isOwnApi(url)) return [input, init];
+      if (input instanceof Request) {
+        var h = new Headers(input.headers);
+        if (!h.has('Authorization')) h.set('Authorization', 'Bearer ' + token);
+        return [new Request(input, { headers: h }), init];
+      }
+      var opts = Object.assign({}, init || {});
+      var headers = new Headers(opts.headers || {});
+      if (!headers.has('Authorization')) headers.set('Authorization', 'Bearer ' + token);
+      opts.headers = headers;
+      return [input, opts];
+    }
+
+    async function whoami(token) {
+      var h = token ? { Authorization: 'Bearer ' + token } : {};
+      var r = await nativeFetch('/api/auth/whoami', { headers: h, cache: 'no-store' });
+      if (!r.ok) throw new Error('whoami ' + r.status);
+      return r.json();
+    }
+
+    function el(tag, attrs, text) {
+      var n = document.createElement(tag);
+      Object.keys(attrs || {}).forEach(function (k) { n.setAttribute(k, attrs[k]); });
+      if (text) n.textContent = text;
+      return n;
+    }
+
+    // Resolves true once a verified operator token is stored, false if cancelled.
+    function promptForToken(reason) {
+      if (pending) return pending;
+      pending = new Promise(function (resolve) {
+        var overlay = el('div', { id: 'athenaAuthOverlay', role: 'dialog', 'aria-modal': 'true',
+          'aria-labelledby': 'athenaAuthTitle',
+          style: 'position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;' +
+                 'align-items:center;justify-content:center;z-index:100000' });
+        var box = el('form', { style: 'background:#14161c;color:#e6e6e6;padding:24px;border-radius:8px;' +
+          'width:min(420px,90vw);font-family:inherit;box-shadow:0 8px 32px rgba(0,0,0,.5)' });
+        box.appendChild(el('h3', { id: 'athenaAuthTitle', style: 'margin:0 0 8px' }, 'Operator token required'));
+        box.appendChild(el('p', { style: 'margin:0 0 12px;font-size:13px;opacity:.8' },
+          reason || 'This dashboard runs with authentication on. Paste the operator token ' +
+          '(ATHENA_OPERATOR_TOKEN). It is kept in this tab only.'));
+        var input = el('input', { type: 'password', autocomplete: 'off', spellcheck: 'false',
+          'aria-label': 'Operator token',
+          style: 'width:100%;box-sizing:border-box;padding:8px;margin-bottom:8px;background:#0b0c10;' +
+                 'color:#e6e6e6;border:1px solid #333;border-radius:4px' });
+        var err = el('div', { role: 'alert', style: 'color:#ff6b6b;font-size:12px;min-height:16px;margin-bottom:8px' });
+        var row = el('div', { style: 'display:flex;gap:8px;justify-content:flex-end' });
+        var cancel = el('button', { type: 'button' }, 'Cancel');
+        var ok = el('button', { type: 'submit' }, 'Unlock');
+        row.appendChild(cancel); row.appendChild(ok);
+        box.appendChild(input); box.appendChild(err); box.appendChild(row);
+        overlay.appendChild(box);
+        document.body.appendChild(overlay);
+        input.focus();
+
+        function done(result) { overlay.remove(); pending = null; resolve(result); }
+        cancel.addEventListener('click', function () { done(false); });
+        box.addEventListener('submit', async function (ev) {
+          ev.preventDefault();
+          var t = input.value.trim();
+          err.textContent = '';
+          if (!t) { err.textContent = 'Enter a token.'; return; }
+          if (!TOKEN_RE.test(t)) { err.textContent = 'Token contains characters that cannot be used.'; return; }
+          ok.disabled = true;
+          try {
+            var who = await whoami(t);
+            if (who.role === 'operator') {
+              setToken(t);
+              input.value = '';
+              done(true);
+              window.dispatchEvent(new Event('athena:auth-changed'));
+              return;
+            }
+            err.textContent = who.role === 'agent'
+              ? 'That is the agent token. The dashboard needs the operator token.'
+              : 'Token not accepted.';
+          } catch (e) {
+            err.textContent = 'Could not reach the server.';
+          }
+          ok.disabled = false;
+        });
+      });
+      return pending;
+    }
+
+    window.fetch = async function (input, init) {
+      var url = (input instanceof Request) ? input.url : String(input);
+      var retryable = (input instanceof Request) ? input.clone() : input;
+      var args = withAuth(input, init, getToken());
+      var res = await nativeFetch(args[0], args[1]);
+      if (res.status !== 401 || !isOwnApi(url)) return res;
+      clearToken();   // stale or wrong token
+      var unlocked = await promptForToken();
+      if (!unlocked) return res;
+      args = withAuth(retryable, init, getToken());
+      return nativeFetch(args[0], args[1]);
+    };
+
+    window.athenaAuth = {
+      // Subprotocols for new WebSocket(url, protocols). Token never goes in the URL.
+      wsProtocols: function () {
+        var t = getToken();
+        return (t && TOKEN_RE.test(t)) ? [WS_PROTOCOL, 'bearer.' + t] : [WS_PROTOCOL];
+      },
+      // Called at startup: prompt if auth is on and this tab has no operator token.
+      ensure: async function () {
+        try {
+          var who = await whoami(getToken());
+          if (who.mode === 'off' || who.role === 'operator') return true;
+          if (getToken()) clearToken();
+          return await promptForToken();
+        } catch (e) { return false; }
+      },
+      signOut: function () { clearToken(); window.dispatchEvent(new Event('athena:auth-changed')); },
+    };
+  })();
+  </script>
+
   <script>
     function toggleSidebar() {
       document.getElementById('sidebar').classList.toggle('collapsed');
@@ -8962,27 +9104,34 @@
       const wsUrl = protocol + '//' + location.host + '/ws';
 
       try {
-        ws = new WebSocket(wsUrl);
+        ws = new WebSocket(wsUrl, window.athenaAuth.wsProtocols());
       } catch (e) {
         setConnectionStatus(false);
         scheduleReconnect();
         return;
       }
 
+      // A replaced socket's close/error fires after the new one exists; it must not
+      // null the new reference or schedule a reconnect (that caused reconnect churn).
+      const sock = ws;
       ws.onopen = function() {
+        if (ws !== sock) return;
         wsReconnectAttempts = 0;
         setConnectionStatus(true);
       };
 
       ws.onclose = function() {
+        if (ws !== sock) return;
         ws = null;
         setConnectionStatus(false);
         scheduleReconnect();
       };
 
       ws.onerror = function() {
+        if (ws !== sock) return;
         setConnectionStatus(false);
-        if (ws) { try { ws.close(); } catch(e) {} ws = null; }
+        try { sock.close(); } catch(e) {}
+        ws = null;
         scheduleReconnect();
       };
 
@@ -11465,6 +11614,18 @@
       return d.innerHTML;
     }
 
+    // escHtml leaves quotes intact (innerHTML serializes text nodes escaping only & < >),
+    // so it is NOT safe inside attribute values. Use escAttr there.
+    function escAttr(s) {
+      return escHtml(String(s == null ? '' : s)).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    const FINDING_SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
+    function severityClass(sev) {
+      const v = String(sev || 'info').toLowerCase();
+      return FINDING_SEVERITIES.includes(v) ? v : 'info';
+    }
+
     function formatToolData(raw) {
       if (!raw || typeof raw !== 'string') return escHtml(String(raw || ''));
       var parsed;
@@ -12366,10 +12527,24 @@
       if (pulse) { pulse.classList.remove('active'); pulse.classList.add('connected'); }
     }
 
+    // Token entered or cleared: reconnect the live feed with the new credentials
+    // right away (skip any pending backoff) and refresh data.
+    window.addEventListener('athena:auth-changed', function () {
+      if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
+      wsReconnectAttempts = 0;
+      connectWebSocket();
+      if (typeof loadDashboardFromAPI === 'function') loadDashboardFromAPI();
+    });
+
     // ── Initialize WebSocket on Load ──
     document.addEventListener('DOMContentLoaded', function() {
-      // Try connecting — if server isn't running, it will retry silently
-      setTimeout(connectWebSocket, 500);
+      // Ask for the operator token first when auth is on, then connect.
+      // If the server isn't running, connectWebSocket retries silently.
+      // Unlocking fires athena:auth-changed, which already connects; only connect here
+      // if that hasn't happened (closing a live socket races its onclose into a reconnect).
+      window.athenaAuth.ensure().finally(function () {
+        setTimeout(function () { if (!ws) connectWebSocket(); }, 500);
+      });
       // Check network status on page load
       fetch('/api/network/status').then(r => r.json()).then(d => {
         if (d.status === 'down') {
@@ -15019,17 +15194,17 @@
       }
 
       tbody.innerHTML = findings.map(f => `
-        <tr onclick="toggleFindingDetails('${f.id}')" data-finding-id="${f.id}">
-          <td><span class="finding-severity-badge ${(f.severity || 'info').toLowerCase()}">${(f.severity || 'INFO').toUpperCase()}</span></td>
+        <tr onclick="toggleFindingDetails(this.dataset.findingId)" data-finding-id="${escAttr(f.id)}">
+          <td><span class="finding-severity-badge ${severityClass(f.severity)}">${escHtml(String(f.severity || 'INFO').toUpperCase())}</span></td>
           <td style="font-weight: 500;">${escHtml(f.title)}</td>
           <td>${f.cvss !== null && f.cvss !== undefined ? f.cvss.toFixed(1) : '—'}</td>
-          <td><span class="finding-status-badge">${f.status || 'open'}</span></td>
+          <td><span class="finding-status-badge">${escHtml(f.status || 'open')}</span></td>
           <td>${f.affected_hosts ? f.affected_hosts.length : 0}</td>
           <td><span class="finding-evidence-count">${f.evidence_count || 0}</span></td>
         </tr>
-        <tr class="finding-details-row" data-finding-id="${f.id}" style="display: none;">
+        <tr class="finding-details-row" data-finding-id="${escAttr(f.id)}" style="display: none;">
           <td colspan="6" style="padding: 0;">
-            <div class="finding-details" id="details-${f.id}">
+            <div class="finding-details" id="details-${escAttr(f.id)}">
               <div class="finding-details-grid">
                 <div class="finding-detail-section">
                   <div class="finding-detail-label">Description</div>
@@ -15044,7 +15219,7 @@
                   <div class="finding-detail-value">${escHtml((f.affected_hosts || []).join(', ')) || 'N/A'}</div>
                 </div>
               </div>
-              <div class="evidence-gallery" id="evidence-${f.id}">
+              <div class="evidence-gallery" id="evidence-${escAttr(f.id)}">
                 <div style="text-align: center; padding: 20px; color: var(--zerok-text-dim);">Loading evidence...</div>
               </div>
             </div>
