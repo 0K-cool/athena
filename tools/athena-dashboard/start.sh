@@ -86,9 +86,10 @@ elif grep -q "^NEO4J_PASS=.\+" "$ENV_FILE" 2>/dev/null; then
 else
     # Try 1Password as last resort
     if command -v op &>/dev/null; then
-        # Vex vault (the one the ATHENA service account can read). Item titles must not
-        # contain parentheses: op rejects them in a secret reference.
-        export NEO4J_PASS=$(op read "op://Vex/ATHENA Neo4j Kali/password" 2>/dev/null)
+        # Vex vault (the one the ATHENA service account can read). Referenced by item ID:
+        # the title "ATHENA Neo4j (Kali)" has parentheses, which op rejects in a reference,
+        # and an ID survives renames. Same ID as .athena-secrets.op.
+        export NEO4J_PASS=$(op read "op://Vex/rkekm5jsyvhzqwvjzi22vnn6ca/password" 2>/dev/null)
         if [ -n "$NEO4J_PASS" ]; then
             echo "  Neo4j:      1Password ✓"
         else
