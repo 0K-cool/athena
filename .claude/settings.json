@@ -10,8 +10,7 @@
       "Grep",
       "WebFetch(domain:*)",
       "WebSearch",
-      "Task",
-      "mcp__*"
+      "Task"
     ]
   }
 }
