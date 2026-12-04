@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""athena-approve: resolve ATHENA HITL approvals without the browser.
+
+  athena-approve watch [--interval 15]     poll; prompt [a]pprove/[r]eject/[s]kip on each new request
+  athena-approve list                      show pending approvals
+  athena-approve approve ID [--reason R]
+  athena-approve reject  ID  --reason R
+
+Server: $ATHENA_URL (default http://127.0.0.1:8080).
+Operator token: $ATHENA_OPERATOR_TOKEN if set, else read from 1Password
+(op://Vex/ATHENA Dashboard Operator Token/credential) when first needed. It is kept
+in memory only and sent only in the Authorization header (never in the URL or argv).
+
+Approval text is written by agents, which process attacker-controlled content, so all
+of it is stripped of terminal control characters before display.
+Stdlib only.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DEFAULT_URL = "http://127.0.0.1:8080"
+OP_REF = "op://Vex/ATHENA Dashboard Operator Token/credential"
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# CSI/OSC escape sequences, then any remaining C0/C1 control chars (keeps \n and \t).
+_ESC_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b.")
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+class ApproveError(Exception):
+    pass
+
+
+def clean(text, limit=600):
+    """Make agent-written text safe to print to a terminal."""
+    if text is None:
+        return ""
+    s = _CTRL_RE.sub("", _ESC_RE.sub("", str(text)))
+    return s if len(s) <= limit else s[:limit] + "…"
+
+
+def _op_read(ref):
+    try:
+        r = subprocess.run(["op", "read", ref], capture_output=True, text=True, timeout=30, check=False)
+    except FileNotFoundError:
+        raise ApproveError("1Password CLI `op` not found; set ATHENA_OPERATOR_TOKEN instead")
+    if r.returncode != 0 or not r.stdout.strip():
+        raise ApproveError("could not read the operator token from 1Password ("
+                           + clean(r.stderr.strip(), 200) + ")")
+    return r.stdout.strip()
+
+
+_token_cache = None
+
+
+def operator_token():
+    global _token_cache
+    if _token_cache:
+        return _token_cache
+    _token_cache = os.environ.get("ATHENA_OPERATOR_TOKEN", "").strip() or _op_read(OP_REF)
+    return _token_cache
+
+
+def _get_json(url):
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        raise ApproveError(f"GET {url} -> HTTP {e.code}")
+    except urllib.error.URLError as e:
+        raise ApproveError(f"cannot reach ATHENA at {url}: {e.reason}")
+
+
+def list_pending(base):
+    items = _get_json(base.rstrip("/") + "/api/approvals?status=pending")
+    return sorted(items, key=lambda a: a.get("timestamp", 0))
+
+
+def build_resolve_request(base, approval_id, approved, reason, token):
+    if not _ID_RE.match(approval_id or ""):
+        raise ValueError(f"invalid approval id: {approval_id!r}")
+    qs = urllib.parse.urlencode({"approved": "true" if approved else "false", "reason": reason or ""})
+    url = f"{base.rstrip('/')}/api/approvals/{approval_id}/resolve?{qs}"
+    return urllib.request.Request(url, method="POST", data=b"",
+                                  headers={"Authorization": f"Bearer {token}"})
+
+
+def resolve(base, approval_id, approved, reason, token):
+    req = build_resolve_request(base, approval_id, approved, reason, token)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        hint = {401: "operator token rejected", 403: "not an operator token",
+                404: "approval not found (already resolved?)"}.get(e.code, "")
+        raise ApproveError(f"resolve {approval_id} -> HTTP {e.code} {hint}".strip())
+    except urllib.error.URLError as e:
+        raise ApproveError(f"cannot reach ATHENA: {e.reason}")
+
+
+def show(a):
+    when = time.strftime("%H:%M:%S", time.localtime(a.get("timestamp", time.time())))
+    print(f"\n━━ approval {clean(a.get('id'), 64)}  [{when}]")
+    print(f"   agent:  {clean(a.get('agent'), 32)}    risk: {clean(a.get('risk_level'), 16).upper()}")
+    print(f"   target: {clean(a.get('target'), 200)}")
+    print(f"   action: {clean(a.get('action'), 300)}")
+    print(f"   detail: {clean(a.get('description'), 1500)}")
+
+
+def notify(a):
+    """Local macOS notification. Agent + risk only: no target or command on the lock screen."""
+    if sys.platform != "darwin":
+        print("\a", end="", flush=True)
+        return
+    msg = f"{clean(a.get('agent'), 16)} ({clean(a.get('risk_level'), 12)}) is waiting for approval"
+    msg = msg.replace('"', "'").replace("\\", "")
+    subprocess.run(["osascript", "-e", f'display notification "{msg}" with title "ATHENA" sound name "Glass"'],
+                   capture_output=True, timeout=10, check=False)
+
+
+def _ask(a, base):
+    while True:
+        try:
+            choice = input("   [a]pprove / [r]eject / [s]kip for now > ").strip().lower()
+        except EOFError:
+            return
+        if choice in ("s", ""):
+            return
+        if choice in ("a", "r"):
+            reason = input("   reason (optional for approve, required for reject) > ").strip()
+            if choice == "r" and not reason:
+                print("   a reject needs a reason")
+                continue
+            try:
+                resolve(base, a["id"], choice == "a", reason, operator_token())
+                print(f"   ✓ {'approved' if choice == 'a' else 'rejected'}")
+            except ApproveError as e:
+                print(f"   ✗ {e}")
+                continue
+            return
+
+
+def watch(base, interval):
+    print(f"Watching {base} for HITL approvals every {interval}s. Ctrl-C to stop.")
+    seen_skipped = set()
+    last_err = None
+    while True:
+        try:
+            pending = list_pending(base)
+            last_err = None
+        except ApproveError as e:
+            if str(e) != last_err:
+                print(f"! {e} (retrying)")
+                last_err = str(e)
+            time.sleep(interval)
+            continue
+        for a in pending:
+            if a["id"] in seen_skipped:
+                continue
+            show(a)
+            notify(a)
+            _ask(a, base)
+            if any(p["id"] == a["id"] for p in list_pending(base)):
+                seen_skipped.add(a["id"])
+                print("   (skipped; it stays pending and agents wait. `athena-approve list` to see it again)")
+        time.sleep(interval)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="athena-approve", description=__doc__.split("\n\n")[0])
+    p.add_argument("--url", default=os.environ.get("ATHENA_URL", DEFAULT_URL))
+    sub = p.add_subparsers(dest="cmd", required=True)
+    w = sub.add_parser("watch"); w.add_argument("--interval", type=int, default=15)
+    sub.add_parser("list")
+    ap = sub.add_parser("approve"); ap.add_argument("id"); ap.add_argument("--reason", default="")
+    rj = sub.add_parser("reject"); rj.add_argument("id"); rj.add_argument("--reason", required=True)
+    args = p.parse_args(argv)
+    try:
+        if args.cmd == "watch":
+            watch(args.url, max(5, args.interval))
+        elif args.cmd == "list":
+            pending = list_pending(args.url)
+            if not pending:
+                print("no pending approvals")
+            for a in pending:
+                show(a)
+        else:
+            resolve(args.url, args.id, args.cmd == "approve", args.reason, operator_token())
+            print(f"{args.cmd}d {args.id}")
+    except ApproveError as e:
+        print(f"athena-approve: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
